@@ -36,6 +36,15 @@ enum PeerAction: String {
         guard peer.destination.canRelay, let alias = Layout.local?.peerAlias else { return nil }
         var args = ["-nT", "-oBatchMode=yes", "-oStrictHostKeyChecking=yes",
                     "-oConnectTimeout=3", "-oForwardAgent=no", "-oClearAllForwardings=yes"]
+        // A dedicated profile avoids opening unrelated includes in the user's general config.
+        if Layout.local?.useLocalSSHConfig == true {
+            let file = Layout.sshConfig
+            guard let attrs = try? FileManager.default.attributesOfItem(atPath: file.path),
+                  attrs[.type] as? FileAttributeType == .typeRegular,
+                  (attrs[.ownerAccountID] as? NSNumber)?.uint32Value == getuid(),
+                  let mode = attrs[.posixPermissions] as? NSNumber, mode.intValue & 0o022 == 0 else { return nil }
+            args += ["-F", file.path]
+        }
         if let host = Layout.local?.peerHost { args += ["-oHostName=" + host] }
         return args + [alias,
             "exec \"$HOME/Applications/Mac Cursor Jump.app/Contents/MacOS/MacCursorJump\" --peer \(peer.rawValue) \(rawValue)"]
@@ -74,7 +83,10 @@ func requestPeer(_ peer: Side, _ action: PeerAction) {
 private func sendPeer(_ peer: Side, _ action: PeerAction) {
     let process = Process()
     process.executableURL = URL(fileURLWithPath: "/usr/bin/ssh")
-    guard let args = action.arguments(for: peer) else { return }
+    guard let args = action.arguments(for: peer) else {
+        DispatchQueue.main.async { (NSApp.delegate as? Jump)?.peerStatus = "Check the local SSH profile" }
+        return
+    }
     process.arguments = args
     process.standardInput = FileHandle.nullDevice
     process.standardOutput = FileHandle.nullDevice

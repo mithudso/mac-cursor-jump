@@ -66,6 +66,8 @@ Use Quartz global points. A rectangle contains an origin pair and a width-height
 
 When keyboard focus stays behind, a paired Mac can ask the Mac holding the pointer to stage the return. Configure noninteractive SSH between your own Macs first. Add a `peerAlias` field containing the other Mac's existing SSH alias to each local calibration. An optional `peerHost` field overrides the host name. Enable coordination under **Connection** on both Macs, allow Local Network access if prompted, and select **Check Connection**. The optional `enableRelay` Boolean supplies the initial switch value. A saved preference takes precedence.
 
+If your usual SSH configuration includes files on removable or network drives, set `useLocalSSHConfig` to true in the calibration to use a dedicated profile at `$HOME/Library/Application Support/Mac Cursor Jump/ssh_config`. Create that local file with just the peer's SSH settings and include the system configuration. It must belong to you and must not be writable by other users. The app skips the request if the profile is missing or unsafe. Compare the effective SSH options with your existing configuration before switching.
+
 The app uses the system SSH client with strict host key checks and forwarding disabled. The only requests are arrival, departure and a connection check. It starts no network listener. The connection check confirms delivery to the helper. Actual pointer transfer is controlled by macOS.
 
 ## Border behavior
