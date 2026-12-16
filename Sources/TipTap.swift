@@ -89,6 +89,10 @@ final class TipTap {
         }
     }
 
+    private static func enabled(_ row: Record) -> Bool {
+        (row["BTTEnabled"] as? Int ?? 1) != 0 && (row["BTTEnabled2"] as? Int ?? 1) != 0
+    }
+
     private static func apply(_ mode: Mode, send: (String, String) throws -> String,
                               receipt: (String) -> String?, save: (String, String?) -> Void) -> String {
         var untouched = [String]()
@@ -105,12 +109,14 @@ final class TipTap {
             }
 
             do {
-                let rows = try read()
+                let all = try read()
+                // BTT versions differ on whether the query includes disabled backups.
+                let rows = all.filter(enabled)
                 if rows.isEmpty && mode == .install {
                     let definition = try JSONSerialization.data(withJSONObject: gesture.definition)
                     let result = try send("add", String(decoding: definition, as: UTF8.self))
                     guard let created = UUID(uuidString: result) else { throw Failure.invalidReply }
-                    let current = try read()
+                    let current = try read().filter(enabled)
                     guard current.count == 1, gesture.matches(current[0]),
                           let uuid = current[0]["BTTUUID"] as? String,
                           UUID(uuidString: uuid) == created else { throw Failure.verification }
@@ -126,15 +132,12 @@ final class TipTap {
                             continue
                         }
                         _ = try send("delete", uuid)
-                        guard try read().isEmpty else { throw Failure.verification }
+                        guard try read().filter(enabled).isEmpty else { throw Failure.verification }
                         save(gesture.key, nil)
                     }
                     count += 1
-                } else if !rows.isEmpty {
-                    let active = rows.filter { ($0["BTTEnabled"] as? Int ?? 1) != 0 &&
-                        ($0["BTTEnabled2"] as? Int ?? 1) != 0 }
-                    let actionCount = active.reduce(0) { $0 + (($1["BTTActionsToExecute"] as? [Record])?.count ?? 0) }
-                    untouched.append(gesture.label + " (\(active.count) enabled, \(actionCount) actions)")
+                } else if !all.isEmpty {
+                    untouched.append(gesture.label + " (\(rows.count) enabled)")
                 }
             } catch Failure.permission {
                 return permissionMessage
@@ -239,6 +242,18 @@ final class TipTap {
         precondition(gestures[0].command == #""$HOME/Applications/Mac Cursor Jump.app/Contents/MacOS/MacCursorJump" --gesture m3"#)
         precondition(perform(.install) == "Verified 4/4 TipTaps.")
         precondition(perform(.install) == perform(.status) && writes == 4)
+        let backup = apply(.status, send: { action, payload in
+            if payload != "113" { return try mock(action, payload) }
+            let active = rows[113]!
+            var disabled = active
+            disabled["BTTUUID"] = UUID().uuidString
+            disabled["BTTEnabled"] = 0
+            disabled["BTTEnabled2"] = 0
+            disabled["BTTActionsToExecute"] = [["BTTPredefinedActionType": 1]]
+            let data = try JSONSerialization.data(withJSONObject: [disabled, active])
+            return String(decoding: data, as: UTF8.self)
+        }, receipt: { _ in nil }, save: { _, _ in preconditionFailure("Status must be read only") })
+        precondition(backup == "Verified 4/4 TipTaps.")
         var modified = rows[16]!
         modified["BTTActionsToExecute"] = [["BTTPredefinedActionType": 137, "BTTTerminalCommand": "echo modified"]]
         precondition(!gestures[0].matches(modified))
