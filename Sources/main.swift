@@ -36,6 +36,15 @@ enum PeerAction: String {
         guard peer.destination.canRelay, let alias = Layout.local?.peerAlias else { return nil }
         var args = ["-nT", "-oBatchMode=yes", "-oStrictHostKeyChecking=yes",
                     "-oConnectTimeout=3", "-oForwardAgent=no", "-oClearAllForwardings=yes"]
+        // A dedicated profile avoids opening unrelated includes in the user's general config.
+        if Layout.local?.useLocalSSHConfig == true {
+            let file = Layout.sshConfig
+            guard let attrs = try? FileManager.default.attributesOfItem(atPath: file.path),
+                  attrs[.type] as? FileAttributeType == .typeRegular,
+                  (attrs[.ownerAccountID] as? NSNumber)?.uint32Value == getuid(),
+                  let mode = attrs[.posixPermissions] as? NSNumber, mode.intValue & 0o022 == 0 else { return nil }
+            args += ["-F", file.path]
+        }
         if let host = Layout.local?.peerHost { args += ["-oHostName=" + host] }
         return args + [alias,
             "exec \"$HOME/Applications/Mac Cursor Jump.app/Contents/MacOS/MacCursorJump\" --peer \(peer.rawValue) \(rawValue)"]
@@ -74,7 +83,10 @@ func requestPeer(_ peer: Side, _ action: PeerAction) {
 private func sendPeer(_ peer: Side, _ action: PeerAction) {
     let process = Process()
     process.executableURL = URL(fileURLWithPath: "/usr/bin/ssh")
-    guard let args = action.arguments(for: peer) else { return }
+    guard let args = action.arguments(for: peer) else {
+        DispatchQueue.main.async { (NSApp.delegate as? Jump)?.peerStatus = "Check the local SSH profile" }
+        return
+    }
     process.arguments = args
     process.standardInput = FileHandle.nullDevice
     process.standardOutput = FileHandle.nullDevice
@@ -553,10 +565,14 @@ final class Jump: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func sample() {
         guard awake, let point = cursor() else { return }
+        samplePosition(point)
+    }
+
+    func samplePosition(_ point: CGPoint) {
+        // Universal Control can reposition its hidden cursor well inside a display.
+        // Only visibility events may change which Mac has the border.
         defer { lastPosition = point }
         guard let prior = lastPosition, now >= cooldown, point != prior else { return }
-        // A new local movement can recover after a disconnection or missing Show event.
-        if inactive && !side.atSeam(point, width: 4) && !routing.outgoing { setInactive(false) }
         guard valid else { return }
         let arrived = side.expectedArrival(point, prior: prior)
         if arrived && (abs(prior.x - point.x) > 180 || abs(prior.y - point.y) > 60) {
@@ -635,6 +651,12 @@ if CommandLine.arguments.contains("--test") {
         precondition(!side.settling(center, from: landing))
     }
     for here in [Side.m3, .m5] {
+        let observer = Jump(side: here)
+        observer.valid = true
+        observer.inactive = true
+        observer.lastPosition = here.exitPoint
+        observer.samplePosition(CGPoint(x: main.midX, y: main.midY))
+        precondition(observer.inactive, "Hidden pointer movement must preserve the inactive border")
         var route = Routing()
         let middle = CGPoint(x: main.midX, y: main.midY)
         precondition(route.choose(here: here, target: here, at: 0, position: middle) == .center)
@@ -686,6 +708,31 @@ if args.count > 1 && ["--peer", "--gesture", "--command"].contains(args[1]) {
     exit(0)
 }
 if args.contains("--test-borders") { ScreenBorders.liveTest(); exit(0) }
+if args.contains("--test-displays") {
+    // Exercise the actual local cycle without posting keys to the user's active application.
+    _ = NSApplication.shared
+    let displays = Display.current
+    let probe = Jump(side: side)
+    func idle() -> Bool {
+        !dragging() && CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: .mouseMoved) > 1.5
+    }
+    guard idle(), let start = cursor(),
+          let index = displays.firstIndex(where: { $0.bounds.contains(start) }) else { exit(75) }
+    let delta = probe.settings.reverseOrder ? -1 : 1
+    var last = start
+    for (step, i) in [(1, (index + delta + displays.count) % displays.count), (-1, index)] {
+        guard !dragging(), last == cursor() else { exit(75) }
+        let frame = displays[i].bounds
+        probe.cycle(step)
+        guard let actual = cursor(), abs(actual.x - floor(frame.midX)) < 2,
+              abs(actual.y - floor(frame.midY)) < 2 else { exit(1) }
+        last = actual
+    }
+    guard !dragging(), last == cursor(), CGWarpMouseCursorPosition(start) == .success,
+          let restored = cursor(), abs(restored.x - start.x) < 2, abs(restored.y - start.y) < 2 else { exit(75) }
+    print("Verified next and previous display centers and restored pointer")
+    exit(0)
+}
 let app = NSApplication.shared
 let delegate = Jump(side: side)
 app.setActivationPolicy(.accessory)

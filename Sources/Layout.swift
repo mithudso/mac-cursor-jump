@@ -12,10 +12,12 @@ struct Layout: Codable {
     let maxY: CGFloat
     var peerAlias: String?
     var peerHost: String?
+    var useLocalSSHConfig: Bool?
     var enableRelay: Bool?
 
     static let path = FileManager.default.homeDirectoryForCurrentUser
         .appendingPathComponent("Library/Application Support/Mac Cursor Jump/layout.json")
+    static let sshConfig = path.deletingLastPathComponent().appendingPathComponent("ssh_config")
     static let calibrated = !CommandLine.arguments.contains("--test") &&
         FileManager.default.fileExists(atPath: path.path)
     static let local: Layout? = {

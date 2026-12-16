@@ -66,13 +66,15 @@ Use Quartz global points. A rectangle contains an origin pair and a width-height
 
 When keyboard focus stays behind, a paired Mac can ask the Mac holding the pointer to stage the return. Configure noninteractive SSH between your own Macs first. Add a `peerAlias` field containing the other Mac's existing SSH alias to each local calibration. An optional `peerHost` field overrides the host name. Enable coordination under **Connection** on both Macs, allow Local Network access if prompted, and select **Check Connection**. The optional `enableRelay` Boolean supplies the initial switch value. A saved preference takes precedence.
 
+If your usual SSH configuration includes files on removable or network drives, set `useLocalSSHConfig` to true in the calibration to use a dedicated profile at `$HOME/Library/Application Support/Mac Cursor Jump/ssh_config`. Create that local file with just the peer's SSH settings and include the system configuration. It must belong to you and must not be writable by other users. The app skips the request if the profile is missing or unsafe. Compare the effective SSH options with your existing configuration before switching.
+
 The app uses the system SSH client with strict host key checks and forwarding disabled. The only requests are arrival, departure and a connection check. It starts no network listener. The connection check confirms delivery to the helper. Actual pointer transfer is controlled by macOS.
 
 ## Border behavior
 
 The app uses the Universal Control pointer hide and show messages in the local macOS unified log. It checks recent history at startup and wake, then listens for changes. It keeps the visibility state in memory and does not retain the event text. The overlay is click-through and does not take focus. The border uses one backing pixel per edge, including on Retina screens. macOS display scaling can resample the final image.
 
-These messages are an implementation detail of macOS. If they are absent or unavailable, border state may be unknown or stale until another crossing. An idle timer does not mark a computer inactive.
+These messages are an implementation detail of macOS. If they are absent or unavailable, border state may be unknown or stale until another crossing. Moving a hidden pointer does not clear the border. Only a visibility change signals a handoff.
 
 ## Verify or remove
 
@@ -82,6 +84,12 @@ Use the role installed on the current Mac. The first command builds and tests wi
 "$HOME/dev/mac-cursor-jump/scripts/build_and_run.sh" m5 --test
 "$HOME/dev/mac-cursor-jump/scripts/build_and_run.sh" m5 --verify
 "$HOME/Applications/Mac Cursor Jump.app/Contents/MacOS/MacCursorJump" --test-borders
+```
+
+For an optional live cycle check, keep the mouse still for two seconds. This briefly moves the pointer to the next and previous display centers, then restores the starting position. It stops if you start a drag or move the pointer.
+
+```sh
+"$HOME/Applications/Mac Cursor Jump.app/Contents/MacOS/MacCursorJump" --test-displays
 ```
 
 Before removing the app, select **Remove TipTaps from BetterTouchTool** in the menu if you installed gestures. Review any preserved or synced mappings in BetterTouchTool. Then move the app and its login agent to the Trash with
