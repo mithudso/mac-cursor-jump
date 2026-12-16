@@ -26,9 +26,14 @@ enum PointerPermission {
     static func test() {
         var urls = [URL]()
         let opened = open { urls.append($0); return urls.count == 2 }
-        precondition(opened && urls.count == 2)
-        precondition(urls.allSatisfy { $0.scheme == "x-apple.systempreferences" && $0.query == "Privacy_Accessibility" })
-        precondition(!open { _ in false })
+        // Older Foundation treats these deep links as opaque URLs without a query.
+        let expected = ["x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility",
+                        "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_Accessibility",
+                        "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension"]
+        precondition(opened && urls.map(\.absoluteString) == Array(expected.prefix(2)))
+        urls.removeAll()
+        let rejected = open { urls.append($0); return false }
+        precondition(!rejected && urls.map(\.absoluteString) == expected)
         print("Pointer permission links and fallback passed")
     }
 }
