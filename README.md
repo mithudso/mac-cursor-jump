@@ -72,7 +72,7 @@ The app uses the system SSH client with strict host key checks and forwarding di
 
 The app uses the Universal Control pointer hide and show messages in the local macOS unified log. It checks recent history at startup and wake, then listens for changes. It keeps the visibility state in memory and does not retain the event text. The overlay is click-through and does not take focus. The border uses one backing pixel per edge, including on Retina screens. macOS display scaling can resample the final image.
 
-These messages are an implementation detail of macOS. If they are absent or unavailable, border state may be unknown or stale until another crossing. An idle timer does not mark a computer inactive.
+These messages are an implementation detail of macOS. If they are absent or unavailable, border state may be unknown or stale until another crossing. Moving a hidden pointer does not clear the border. Only a visibility change signals a handoff.
 
 ## Verify or remove
 
@@ -82,6 +82,12 @@ Use the role installed on the current Mac. The first command builds and tests wi
 "$HOME/dev/mac-cursor-jump/scripts/build_and_run.sh" m5 --test
 "$HOME/dev/mac-cursor-jump/scripts/build_and_run.sh" m5 --verify
 "$HOME/Applications/Mac Cursor Jump.app/Contents/MacOS/MacCursorJump" --test-borders
+```
+
+For an optional live cycle check, keep the mouse still for two seconds. This briefly moves the pointer to the next and previous display centers, then restores the starting position. It stops if you start a drag or move the pointer.
+
+```sh
+"$HOME/Applications/Mac Cursor Jump.app/Contents/MacOS/MacCursorJump" --test-displays
 ```
 
 Before removing the app, select **Remove TipTaps from BetterTouchTool** in the menu if you installed gestures. Review any preserved or synced mappings in BetterTouchTool. Then move the app and its login agent to the Trash with
