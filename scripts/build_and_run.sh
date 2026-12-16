@@ -77,8 +77,8 @@ cat > "$stage/Contents/Info.plist" <<PLIST
 <key>CFBundleName</key><string>Mac Cursor Jump</string>
 <key>CFBundleExecutable</key><string>MacCursorJump</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleShortVersionString</key><string>2.0.1</string>
-<key>CFBundleVersion</key><string>6</string>
+<key>CFBundleShortVersionString</key><string>2.0.2</string>
+<key>CFBundleVersion</key><string>7</string>
 <key>LSMinimumSystemVersion</key><string>14.0</string>
 <key>NSPrincipalClass</key><string>NSApplication</string>
 <key>LSUIElement</key><true/>

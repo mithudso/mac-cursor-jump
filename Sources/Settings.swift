@@ -1,6 +1,38 @@
 import AppKit
 import SwiftUI
 
+enum PointerPermission {
+    static var pane: String {
+        let version = ProcessInfo.processInfo.operatingSystemVersion
+        if version.majorVersion >= 27 {
+            return version.majorVersion > 27 || version.minorVersion >= 4
+                ? "System & App Protection Override" : "Device Control and Data Access"
+        }
+        return "Accessibility"
+    }
+    static var instructions: String {
+        "In Privacy & Security → \(pane), turn on Mac Cursor Jump. If it’s missing, add the installed app. This gives the app broad control. You can also keep using a nudge."
+    }
+
+    static func open(_ launch: (URL) -> Bool) -> Bool {
+        for pane in ["com.apple.preference.security?Privacy_Accessibility",
+                     "com.apple.settings.PrivacySecurity.extension?Privacy_Accessibility",
+                     "com.apple.settings.PrivacySecurity.extension"] {
+            if let url = URL(string: "x-apple.systempreferences:" + pane), launch(url) { return true }
+        }
+        return false
+    }
+
+    static func test() {
+        var urls = [URL]()
+        let opened = open { urls.append($0); return urls.count == 2 }
+        precondition(opened && urls.count == 2)
+        precondition(urls.allSatisfy { $0.scheme == "x-apple.systempreferences" && $0.query == "Privacy_Accessibility" })
+        precondition(!open { _ in false })
+        print("Pointer permission links and fallback passed")
+    }
+}
+
 /// Each Mac keeps its own preferences. No peer addresses are stored here.
 final class CursorSettings: ObservableObject {
     static let shared = CursorSettings()
@@ -39,6 +71,7 @@ private final class SettingsContext: ObservableObject {
     @Published var status = ""
     @Published var displays: [String] = []
     @Published var canPost = false
+    @Published var requested = false
     @Published var canRelay = false
     var checkPeer: () -> Void = {}
     var setupGestures: () -> Void = {}
@@ -53,7 +86,11 @@ final class SettingsWindow {
 
     func update(status: String) { context.status = status }
     func update(displays: [String]) { context.displays = displays }
-    func update(canPost: Bool) { context.canPost = canPost }
+    func update(canPost: Bool) {
+        context.canPost = canPost
+        if canPost { context.requested = false }
+    }
+    func permissionRequested(opened: Bool) { context.requested = opened }
 
     func show(role: String, peer: String, status: String, displays: [String],
               canPost: Bool, canRelay: Bool, checkPeer: @escaping () -> Void,
@@ -63,7 +100,7 @@ final class SettingsWindow {
         context.peer = peer.uppercased()
         context.status = status
         context.displays = displays
-        context.canPost = canPost
+        update(canPost: canPost)
         context.canRelay = canRelay
         context.checkPeer = checkPeer
         context.setupGestures = setupGestures
@@ -202,8 +239,23 @@ private struct SettingsContent: View {
                 Toggle("Cross the shared edge automatically", isOn: $settings.automatic)
                 LabeledContent("Pointer control", value: context.canPost ? "Allowed" : "Permission needed")
                 if !context.canPost {
-                    Button("Request Pointer Control…", action: context.requestPermission)
-                        .disabled(!settings.automatic)
+                    HStack {
+                        Button(context.requested ? "Open Privacy Settings…" : "Request Pointer Control…",
+                               action: context.requestPermission)
+                        Button("Show App in Finder") {
+                            NSWorkspace.shared.activateFileViewerSelecting([Bundle.main.bundleURL])
+                        }
+                    }
+                    Text(PointerPermission.instructions)
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    if context.requested {
+                        Label("Access is still off. If macOS asks you to quit and reopen the app, do so to apply the change.",
+                              systemImage: "info.circle")
+                            .font(.callout)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                 }
             } header: {
                 Text("Universal Control")

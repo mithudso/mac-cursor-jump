@@ -407,11 +407,31 @@ final class Jump: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
+    func applicationDidBecomeActive(_ notification: Notification) {
+        preferences.update(canPost: authorized)
+    }
+
     @objc func ask() {
-        if !CGRequestPostEventAccess() {
-            log.notice("Automatic crossing requires permission")
+        if !authorized { _ = CGRequestPostEventAccess() }
+        let granted = authorized
+        preferences.update(canPost: granted)
+        if !granted {
+            // macOS can silently decline a repeated prompt. Always give the user
+            // a route to the correct switch when the preflight is still false.
+            let opened = PointerPermission.open { NSWorkspace.shared.open($0) }
+            preferences.permissionRequested(opened: opened)
+            log.notice("Pointer permission still needed. Opened privacy settings \(opened)")
+            if !opened {
+                let alert = NSAlert()
+                alert.messageText = "Open System Settings to allow pointer control"
+                alert.informativeText = PointerPermission.instructions
+                alert.runModal()
+            }
         }
-        DispatchQueue.main.asyncAfter(deadline: .now()+1) { self.refresh() }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
+            guard let self else { return }
+            self.preferences.update(canPost: self.authorized)
+        }
     }
     @objc func quit() { NSApp.terminate(nil) }
     @objc func checkPeer() {
@@ -609,6 +629,7 @@ final class Jump: NSObject, NSApplicationDelegate, NSMenuDelegate {
 }
 
 if CommandLine.arguments.contains("--test") {
+    PointerPermission.test()
     Display.test()
     ScreenBorders.test()
     PointerActivity.test()

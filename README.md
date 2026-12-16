@@ -44,6 +44,16 @@ BetterTouchTool is optional. The app uses the native one-finger-fixed gestures, 
 
 https://docs.folivora.ai/docs/json/trigger-definitions/
 
+### Pointer control
+
+Choose **Settings → Connection → Request Pointer Control**. If access is still missing, the app opens System Settings directly. Depending on your version of macOS, the pane is named **Accessibility**, **Device Control and Data Access**, or **System & App Protection Override**. This is a broad permission. You can keep using the nudge instead.
+
+Enable Mac Cursor Jump on that Mac. If it is missing from the list, use **Show App in Finder** in the Connection tab and add that installed copy. Return to the app to refresh the status. Reopen it if macOS requests a restart.
+
+### Conflicting gestures
+
+Setup preserves existing gestures. If a gesture is already assigned, disable the old action in BetterTouchTool and run setup again. To undo a replacement, remove the new gesture in BetterTouchTool and re-enable the original entry. The app does not remove disabled backups.
+
 ## Display calibration
 
 With no calibration, the app uses complementary heights on the outer edge of the primary displays. For vertically offset Macs or a crossing on a different display, save a separate JSON file on each Mac at `$HOME/Library/Application Support/Mac Cursor Jump/layout.json` and restart the app. Keep this file local. This example describes a left Mac with a 1440 × 900 primary display.
