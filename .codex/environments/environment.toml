@@ -1,0 +1,18 @@
+version = 1
+name = "Mac Cursor Jump"
+
+[setup]
+script = ""
+
+[[actions]]
+name = "Run"
+icon = "run"
+command = '''
+set -eu
+app="$HOME/Applications/Mac Cursor Jump.app"
+role=m5
+if [ -e "$app" ]; then
+    role=$(/usr/bin/plutil -extract CursorRole raw -o - "$app/Contents/Info.plist")
+fi
+/bin/bash scripts/build_and_run.sh "$role" --install
+'''
