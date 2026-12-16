@@ -1,0 +1,20 @@
+name: macOS
+
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Check script syntax
+        run: bash -n scripts/build_and_run.sh
+      - name: Build and test M3
+        run: bash scripts/build_and_run.sh m3 --test
+      - name: Build and test M5
+        run: bash scripts/build_and_run.sh m5 --test

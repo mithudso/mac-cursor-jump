@@ -1,3 +1,93 @@
 # Mac Cursor Jump
 
-A native macOS menu bar app for moving a pointer between local displays and a pair of Macs linked with Universal Control.
+Use the keyboard, Magic Mouse or trackpad to move the pointer between two Macs linked by Universal Control. Cycle local displays without leaving the Mac. A red border one backing pixel wide outlines each screen of the Mac without the shared pointer.
+
+| Control | Destination |
+| --- | --- |
+| Fn–← or left TipTap | Primary display on M3 |
+| Fn–→ or right TipTap | Primary display on M5 |
+| Fn–↑ | Center of the next display on this Mac |
+| Fn–↓ | Center of the previous display on this Mac |
+
+M3 and M5 are role names. Put M3 on the left and M5 on the right. Both Macs need the app for two-way handoff. Display cycling also works with one Mac.
+
+## Install
+
+Use macOS 14 or later and the Xcode command line tools. Set up Universal Control and confirm a manual crossing in both directions first.
+
+https://support.apple.com/en-us/102650
+
+Clone the project on each Mac and choose the matching role. On the left Mac run
+
+```sh
+git clone https://github.com/mithudso/mac-cursor-jump.git "$HOME/dev/mac-cursor-jump"
+"$HOME/dev/mac-cursor-jump/scripts/build_and_run.sh" m3 --install
+```
+
+On the right Mac run
+
+```sh
+git clone https://github.com/mithudso/mac-cursor-jump.git "$HOME/dev/mac-cursor-jump"
+"$HOME/dev/mac-cursor-jump/scripts/build_and_run.sh" m5 --install
+```
+
+The installer builds and tests a locally signed app, installs it in the current user's Applications folder and starts it at login. A rebuild can prompt macOS to request permission again. Use the two-display menu bar icon to open **Settings** or reopen the app.
+
+## Controls and permissions
+
+- **Controls** toggles Mac shortcuts and TipTap handling independently. Select **Set Up BetterTouchTool** on the Mac attached to the input device and allow Automation if prompted. The app checks for existing assignments before adding any. To TipTap, rest one finger and tap with another to its left or right. The menu can remove unmodified assignments created on this Mac. Turning off handling leaves the assignments in BetterTouchTool.
+- **Displays** shows the local cycle. Starting at the display under the pointer, move through the primary display and the remaining displays sorted left to right, then top to bottom for ties. The cycle wraps. Reverse it, disable it, or preview the border here.
+- **Connection** controls automatic crossing and optional SSH coordination. Pointer control permission lets the app try two outward mouse movements. If Universal Control stops at the edge, nudge the pointer in the same direction, then pause briefly. Clicking a window moves keyboard focus. The app never clicks for you.
+- macOS translates Fn–arrows into Home, End, Page Up and Page Down. Dedicated navigation keys can also trigger jumps. Turning off the respective shortcut group releases those keys. Bare arrows stay available. Pointer jumps pause during drags.
+
+BetterTouchTool is optional. The app uses the native one-finger-fixed gestures, with a background command that sends only a destination to the running app. No Hammerspoon configuration is required.
+
+https://docs.folivora.ai/docs/json/trigger-definitions/
+
+## Display calibration
+
+With no calibration, the app uses complementary heights on the outer edge of the primary displays. For vertically offset Macs or a crossing on a different display, save a separate JSON file on each Mac at `$HOME/Library/Application Support/Mac Cursor Jump/layout.json` and restart the app. Keep this file local. This example describes a left Mac with a 1440 × 900 primary display.
+
+```json
+{
+  "role": "m3",
+  "primary": [[0, 0], [1440, 900]],
+  "screen": [[0, 0], [1440, 900]],
+  "minY": 0,
+  "maxY": 900,
+  "exitY": 396,
+  "arrivalY": 504
+}
+```
+
+Use Quartz global points. A rectangle contains an origin pair and a width-height pair. The primary origin is the top left, and positive y points down. Choose the screen that physically meets the other Mac, with the shared vertical range in minY and maxY. Match each exit height to the other Mac's arrival along the shared edge. Separate exit and arrival by more than 14 points. If the local screen no longer matches, the app pauses cross-Mac exits. Local display cycling stays available.
+
+### Optional keyboard return
+
+When keyboard focus stays behind, a paired Mac can ask the Mac holding the pointer to stage the return. Configure noninteractive SSH between your own Macs first. Add a `peerAlias` field containing the other Mac's existing SSH alias to each local calibration. An optional `peerHost` field overrides the host name. Enable coordination under **Connection** on both Macs, allow Local Network access if prompted, and select **Check Connection**. The optional `enableRelay` Boolean supplies the initial switch value. A saved preference takes precedence.
+
+The app uses the system SSH client with strict host key checks and forwarding disabled. The only requests are arrival, departure and a connection check. It starts no network listener. The connection check confirms delivery to the helper. Actual pointer transfer is controlled by macOS.
+
+## Border behavior
+
+The app uses the Universal Control pointer hide and show messages in the local macOS unified log. It checks recent history at startup and wake, then listens for changes. It keeps the visibility state in memory and does not retain the event text. The overlay is click-through and does not take focus. The border uses one backing pixel per edge, including on Retina screens. macOS display scaling can resample the final image.
+
+These messages are an implementation detail of macOS. If they are absent or unavailable, border state may be unknown or stale until another crossing. An idle timer does not mark a computer inactive.
+
+## Verify or remove
+
+Use the role installed on the current Mac. The first command builds and tests without installing. The second checks the installed app, signature, tests, running process and login agent. The last command briefly draws the borders and verifies their geometry and click-through behavior on every connected display.
+
+```sh
+"$HOME/dev/mac-cursor-jump/scripts/build_and_run.sh" m5 --test
+"$HOME/dev/mac-cursor-jump/scripts/build_and_run.sh" m5 --verify
+"$HOME/Applications/Mac Cursor Jump.app/Contents/MacOS/MacCursorJump" --test-borders
+```
+
+Before removing the app, select **Remove TipTaps from BetterTouchTool** in the menu if you installed gestures. Review any preserved or synced mappings in BetterTouchTool. Then move the app and its login agent to the Trash with
+
+```sh
+"$HOME/dev/mac-cursor-jump/scripts/build_and_run.sh" m5 --remove
+```
+
+Local preferences and display calibration remain available for reinstallation.
