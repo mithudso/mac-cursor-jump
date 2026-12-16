@@ -1,0 +1,13 @@
+.DS_Store
+.build/
+.build-*/
+dist/
+*.app/
+*.dSYM/
+*.zip
+*.xcuserstate
+xcuserdata/
+*.local.*
+/local/
+/prompts.md
+/memory.md
