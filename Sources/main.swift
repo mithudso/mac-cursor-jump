@@ -6,7 +6,7 @@ let log = Logger(subsystem: "io.mithudso.MacCursorJump", category: "handoff")
 
 enum Side: String {
     case m5, m3
-    var key: String { self == .m3 ? "fn ←" : "fn →" }
+    var action: JumpAction { self == .m3 ? .m3 : .m5 }
     var destination: Side { self == .m5 ? .m3 : .m5 }
     var direction: CGFloat { self == .m5 ? -1 : 1 }
     var edge: String { self == .m5 ? "left" : "right" }
@@ -203,30 +203,11 @@ func centerHere(_ frame: CGRect = CGDisplayBounds(CGMainDisplayID())) -> Bool {
 // MacBook keyboards translate Fn-left/right to Home/End. Accept both
 // representations of the synthesized Fn flag. Never register ordinary arrows.
 let signature: UInt32 = 0x4D434A50
-struct Shortcut {
-    let id: UInt32
-    let code: Int
-    let modifiers: UInt32
-    let destination: Side?
-    var step: Int { code == kVK_PageUp ? 1 : -1 }
-}
-let findKey = Shortcut(id: 9, code: kVK_ANSI_M, modifiers: UInt32(controlKey | optionKey | cmdKey), destination: nil)
-let shortcuts = [
-    findKey,
-    Shortcut(id: 1, code: kVK_Home, modifiers: 0, destination: .m3),
-    Shortcut(id: 2, code: kVK_End, modifiers: 0, destination: .m5),
-    Shortcut(id: 3, code: kVK_Home, modifiers: UInt32(kEventKeyModifierFnMask), destination: .m3),
-    Shortcut(id: 4, code: kVK_End, modifiers: UInt32(kEventKeyModifierFnMask), destination: .m5),
-    Shortcut(id: 5, code: kVK_PageUp, modifiers: 0, destination: nil),
-    Shortcut(id: 6, code: kVK_PageDown, modifiers: 0, destination: nil),
-    Shortcut(id: 7, code: kVK_PageUp, modifiers: UInt32(kEventKeyModifierFnMask), destination: nil),
-    Shortcut(id: 8, code: kVK_PageDown, modifiers: UInt32(kEventKeyModifierFnMask), destination: nil)
-]
-
 final class Jump: NSObject, NSApplicationDelegate, NSMenuDelegate {
     let side: Side
     var item: NSStatusItem!
-    var keys: [UInt32: EventHotKeyRef] = [:]
+    var keys: [Chord: (token: UInt32, ref: EventHotKeyRef)] = [:]
+    var nextToken: UInt32 = 1000
     var handler: EventHandlerRef?
     var timer: Timer?
     let settings: CursorSettings
@@ -239,12 +220,8 @@ final class Jump: NSObject, NSApplicationDelegate, NSMenuDelegate {
     var peerStatus = "" { didSet { preferences.update(status: peerStatus) } }
     var lastMonitor: (step: Int, time: TimeInterval)?
     var gestureBusy = false
-    var enabledKeys: [Shortcut] {
-        shortcuts.filter {
-            if $0.id == findKey.id { return settings.findKeyEnabled }
-            return $0.destination == nil ? settings.monitorKeys : settings.switchKeys && !settings.stopped
-        }
-    }
+    var enabledKeys: [Shortcut] { settings.map.shortcuts.filter { $0.action.enabled(settings) } }
+    var activeKeys: [Shortcut] { settings.map.shortcuts.filter { keys[$0.chord] != nil } }
     var inbox: DispatchSourceFileSystemObject?
     var generation = 0
     var expectUntil: TimeInterval = 0
@@ -269,16 +246,17 @@ final class Jump: NSObject, NSApplicationDelegate, NSMenuDelegate {
             guard GetEventParameter(event, EventParamName(kEventParamDirectObject),
                                     EventParamType(typeEventHotKeyID), nil, MemoryLayout<EventHotKeyID>.size,
                                     nil, &key) == noErr, key.signature == signature,
-                  let shortcut = shortcuts.first(where: { $0.id == key.id })
+                  let app = NSApp.delegate as? Jump,
+                  let shortcut = app.activeKeys.first(where: { app.keys[$0.chord]?.token == key.id })
             else { return OSStatus(eventNotHandledErr) }
-            (NSApp.delegate as? Jump)?.select(shortcut)
+            app.performAction(shortcut.action)
             return noErr
         }, 1, &spec, nil, &handler)
         if status == noErr { registerKeys() }
         settings.onChange = { [weak self] in
             guard let self else { return }
             if !self.settings.relay { cancelPeer() }
-            if Set(self.enabledKeys.map(\.id)) != Set(self.keys.keys) { self.registerKeys() }
+            if Set(self.enabledKeys.map(\.chord)) != Set(self.keys.keys) { self.registerKeys() }
             self.refresh()
         }
         signal(SIGTERM, SIG_IGN)
@@ -289,7 +267,7 @@ final class Jump: NSObject, NSApplicationDelegate, NSMenuDelegate {
         item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         item.button?.image = NSImage(systemSymbolName: "rectangle.2.swap", accessibilityDescription: "Mac Cursor Jump")
         if item.button?.image == nil { item.button?.title = "⇆" }
-        item.button?.toolTip = "Mac Cursor Jump    fn ← M3    fn → M5"
+        item.button?.toolTip = "Mac Cursor Jump"
         let menu = NSMenu()
         menu.delegate = self
         item.menu = menu
@@ -312,17 +290,31 @@ final class Jump: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if CommandLine.arguments.contains("--check-peer") { checkPeer() }
     }
 
-    func registerKeys() {
-        for key in keys.values { UnregisterEventHotKey(key) }
-        keys.removeAll()
-        for shortcut in enabledKeys {
+    @discardableResult
+    func registerKeys(_ requested: [Shortcut]? = nil, atomic: Bool = false) -> Bool {
+        let desired = requested ?? enabledKeys
+        let wanted = Set(desired.map(\.chord))
+        var pending = [Chord: (token: UInt32, ref: EventHotKeyRef)]()
+        for shortcut in desired where keys[shortcut.chord] == nil {
+            nextToken &+= 1
             var ref: EventHotKeyRef?
-            let id = EventHotKeyID(signature: signature, id: shortcut.id)
-            let result = RegisterEventHotKey(UInt32(shortcut.code), shortcut.modifiers, id,
-                                            GetApplicationEventTarget(), 0, &ref)
-            if result == noErr, let ref { keys[shortcut.id] = ref }
-            else { log.error("Hotkey registration failed: \(result)") }
+            let id = EventHotKeyID(signature: signature, id: nextToken)
+            let result = RegisterEventHotKey(UInt32(shortcut.chord.code), shortcut.chord.modifiers,
+                                            id, GetApplicationEventTarget(), 0, &ref)
+            if result == noErr, let ref { pending[shortcut.chord] = (nextToken, ref) }
+            else {
+                log.error("Hotkey registration failed: \(result)")
+                if atomic {
+                    for key in pending.values { UnregisterEventHotKey(key.ref) }
+                    return false
+                }
+            }
         }
+        for chord in Set(keys.keys).subtracting(wanted) {
+            if let key = keys.removeValue(forKey: chord) { UnregisterEventHotKey(key.ref) }
+        }
+        keys.merge(pending) { _, new in new }
+        return keys.count == desired.count
     }
 
     func observeActivity() {
@@ -369,7 +361,7 @@ final class Jump: NSObject, NSApplicationDelegate, NSMenuDelegate {
         report()
     }
     func report() {
-        let state = "role=\(side.rawValue) shortcuts=\(keys.keys.sorted()) layout=\(valid) automatic=\(authorized) stopped=\(settings.stopped) relay=\(!settings.stopped && settings.relay && side.canRelay) inactive=\(inactive) outlines=\(borders.visibleCount) displays=\(Display.current.count)"
+        let state = "role=\(side.rawValue) shortcuts=\(activeKeys.map(\.id).sorted()) layout=\(valid) automatic=\(authorized) stopped=\(settings.stopped) relay=\(!settings.stopped && settings.relay && side.canRelay) inactive=\(inactive) outlines=\(borders.visibleCount) displays=\(Display.current.count)"
         log.notice("Ready \(state, privacy: .public)")
     }
 
@@ -392,15 +384,18 @@ final class Jump: NSObject, NSApplicationDelegate, NSMenuDelegate {
             add("Enable automatic crossing…", #selector(ask))
         }
         menu.addItem(.separator())
-        if valid { add("Jump to " + side.destination.rawValue.uppercased() + "    " + side.destination.key, #selector(jump)) }
-        add("Find Pointer on Current Display" + (keys[findKey.id] == nil ? "" : "    ⌃⌥⌘M"), #selector(locate))
-        add("Center on this Mac    " + side.key, #selector(center))
-        add("Next display    fn ↑", #selector(nextDisplay))
-        add("Previous display    fn ↓", #selector(previousDisplay))
-        if !settings.stopped { add("Test Connectivity…", #selector(testConnection)) }
-        add(settings.stopped ? "Resume App Sharing" : "Break Connection and Stop Sharing (All Devices)", #selector(toggleSharing))
+        if valid { add("Jump to " + side.destination.rawValue.uppercased() + shortcutHint(side.destination.action), #selector(jump)) }
+        add("Find Pointer on Current Display" + shortcutHint(.find), #selector(locate))
+        if !settings.stopped {
+            add("Move to " + side.rawValue.uppercased() + shortcutHint(side.action), #selector(returnHere))
+        }
+        add("Center on this Mac" + shortcutHint(.center), #selector(center))
+        add("Next display" + shortcutHint(.next), #selector(nextDisplay))
+        add("Previous display" + shortcutHint(.previous), #selector(previousDisplay))
+        if !settings.stopped { add("Test Connectivity…" + shortcutHint(.test), #selector(testConnection)) }
+        add(settings.stopped ? "Resume App Sharing" : "Break Connection and Stop Sharing (All Devices)" + shortcutHint(.stop), #selector(toggleSharing))
         menu.addItem(.separator())
-        add("Settings…", #selector(showSettings))
+        add("Settings…" + shortcutHint(.settings), #selector(showSettings))
         add("Remove TipTaps from BetterTouchTool", #selector(removeGestures))
         menu.addItem(.separator())
         add("Quit Mac Cursor Jump", #selector(quit))
@@ -486,6 +481,7 @@ final class Jump: NSObject, NSApplicationDelegate, NSMenuDelegate {
         peerStatus = "Checking…"
         requestPeer(side.destination, .check)
     }
+    @objc func returnHere() { selectMac(side) }
     @objc func center() {
         generation += 1
         expectUntil = 0
@@ -524,7 +520,10 @@ final class Jump: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guard let command = LocalCommand.read(body, at: now), awake else { return }
         switch command {
         case .m3, .m5:
-            if settings.gestures, let target = Side(rawValue: command.rawValue) { selectMac(target) }
+            if settings.gestures, !settings.stopped,
+               let action = JumpAction(rawValue: command == .m3 ? settings.leftTap : settings.rightTap) {
+                performAction(action)
+            }
         case .settings: showSettings()
         case .permission: ask()
         case .check: checkPeer()
@@ -559,13 +558,6 @@ final class Jump: NSObject, NSApplicationDelegate, NSMenuDelegate {
         cooldown = now + 0.35
         routing = Routing()
         if centerHere(display.bounds) { log.notice("Monitor step \(step) verified") }
-    }
-
-    func select(_ shortcut: Shortcut) {
-        guard keys[shortcut.id] != nil else { return }
-        if shortcut.id == findKey.id { locate(); return }
-        if let target = shortcut.destination { selectMac(target) }
-        else { cycle(shortcut.step) }
     }
 
     func selectMac(_ target: Side) {
@@ -673,7 +665,7 @@ final class Jump: NSObject, NSApplicationDelegate, NSMenuDelegate {
         termination?.cancel()
         inbox?.cancel()
         timer?.invalidate()
-        for key in keys.values { UnregisterEventHotKey(key) }
+        for key in keys.values { UnregisterEventHotKey(key.ref) }
         if let handler { RemoveEventHandler(handler) }
     }
 }
@@ -686,16 +678,18 @@ if CommandLine.arguments.contains("--test") {
     precondition(app.enabledKeys.count == 9)
     isolated.stopped = true
     precondition(CursorSettings(defaults: defaults).stopped)
-    precondition(app.enabledKeys.count == 5 && app.enabledKeys.allSatisfy { $0.destination == nil })
+    precondition(app.enabledKeys.count == 5 && app.enabledKeys.allSatisfy { $0.action != .m3 && $0.action != .m5 })
     isolated.monitorKeys = false
-    precondition(app.enabledKeys.map(\.id) == [findKey.id])
+    precondition(app.enabledKeys.map(\.id) == [JumpAction.find.id])
     isolated.findKeyEnabled = false
     precondition(app.enabledKeys.isEmpty)
     isolated.stopped = false
     precondition(app.enabledKeys.count == 4 && !CursorSettings(defaults: defaults).stopped)
+    ShortcutMap.test(defaults: defaults)
+    let shortcuts = ShortcutMap().shortcuts
     defaults.removePersistentDomain(forName: suite)
     precondition(HotkeyInspector.check(code: kVK_ANSI_M, modifiers: UInt32(controlKey | optionKey | cmdKey),
-                                        registered: [9]).contains("Find Pointer"))
+                                        registered: shortcuts).contains("Find Pointer"))
     print("Stop, resume, local shortcut independence and hotkey ownership passed")
     PointerPermission.test()
     Display.test()
@@ -704,18 +698,18 @@ if CommandLine.arguments.contains("--test") {
     TipTap.test()
     precondition(Set(shortcuts.map(\.id)).count == 9)
     for step in [1, -1] {
-        let bindings = shortcuts.filter { $0.id != findKey.id && $0.destination == nil && $0.step == step }
+        let bindings = shortcuts.filter { $0.action == (step > 0 ? .next : .previous) }
         precondition(bindings.count == 2)
-        precondition(bindings.allSatisfy { $0.code == (step > 0 ? kVK_PageUp : kVK_PageDown) })
-        precondition(Set(bindings.map(\.modifiers)) == [0, UInt32(kEventKeyModifierFnMask)])
+        precondition(bindings.allSatisfy { $0.chord.code == (step > 0 ? kVK_PageUp : kVK_PageDown) })
+        precondition(Set(bindings.map(\.chord.modifiers)) == [0, UInt32(kEventKeyModifierFnMask)])
     }
     precondition(LocalCommand.read("10 m3", at: 10.5) == .m3)
     precondition(LocalCommand.read("10 m5", at: 12.5) == nil)
     precondition(LocalCommand.read("10 invalid", at: 10.5) == nil)
     for side in [Side.m3, .m5] {
-        let bindings = shortcuts.filter { $0.destination == side }
-        precondition(bindings.allSatisfy { $0.code == (side == .m3 ? kVK_Home : kVK_End) })
-        precondition(Set(bindings.map(\.modifiers)) == [0, UInt32(kEventKeyModifierFnMask)])
+        let bindings = shortcuts.filter { $0.action == side.action }
+        precondition(bindings.allSatisfy { $0.chord.code == (side == .m3 ? kVK_Home : kVK_End) })
+        precondition(Set(bindings.map(\.chord.modifiers)) == [0, UInt32(kEventKeyModifierFnMask)])
         precondition(side.destination != side)
     }
     let main = Side.m5.layout.primary
@@ -795,6 +789,10 @@ if args.count > 1 && ["--peer", "--gesture", "--command"].contains(args[1]) {
     do { try message.write(to: file, atomically: true, encoding: .utf8) }
     catch { exit(74) }
     exit(0)
+}
+if args.contains("--test-hotkeys") {
+    _ = NSApplication.shared
+    exit(ShortcutMap.liveTest(side: side) ? 0 : 70)
 }
 if args.contains("--test-locator") {
     _ = NSApplication.shared

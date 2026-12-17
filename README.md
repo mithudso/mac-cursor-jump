@@ -2,7 +2,7 @@
 
 Use the keyboard, Magic Mouse or trackpad to move the pointer between two Macs linked by Universal Control. Cycle local displays without leaving the Mac. A red border one backing pixel wide outlines each screen of the Mac without the shared pointer.
 
-| Control | Destination |
+| Default control | Destination |
 | --- | --- |
 | Fn–← or left TipTap | Primary display on M3 |
 | Fn–→ or right TipTap | Primary display on M5 |
@@ -33,6 +33,16 @@ git clone https://github.com/mithudso/mac-cursor-jump.git "$HOME/dev/mac-cursor-
 ```
 
 The installer builds and tests a locally signed app, installs it in the current user's Applications folder and starts it at login. A rebuild can prompt macOS to request permission again. Use the two-display menu bar icon to open **Settings** or reopen the app.
+
+## Customize shortcuts
+
+Open **Settings → Hotkeys** on each Mac. Select an action, choose a key and modifiers, then click **Assign**. The new shortcut takes effect immediately and survives restarts. **Clear** frees the shortcut, **Default** restores just that action, and **Restore All Keyboard Defaults** resets the keyboard assignments on this Mac. Group switches in Controls and Displays remain in effect.
+
+You can also assign shortcuts to center on the primary display, test connectivity, stop sharing or open settings. These start unassigned. Stop Sharing requests disconnection of all Universal Control devices. Use the menu to resume. The underlying macOS disconnect command stays reserved.
+
+To swap two assignments, clear one first. The app checks for duplicates, enabled system shortcuts and registration conflicts before replacing a binding. For normal typing keys include Control, Option or Command. Function keys and Home, End, Page Up and Page Down can stand alone. Key names follow the US physical layout.
+
+In **Settings → Controls**, choose a different action or **Off** for each TipTap. Existing BetterTouchTool mappings keep sending the same left and right signals. No reinstall is needed to change their actions.
 
 ## Controls and permissions
 
@@ -105,6 +115,8 @@ Use the role installed on the current Mac. The first command builds and tests wi
 "$HOME/dev/mac-cursor-jump/scripts/build_and_run.sh" m5 --verify
 "$HOME/Applications/Mac Cursor Jump.app/Contents/MacOS/MacCursorJump" --test-borders
 ```
+
+For a live shortcut check, run the installed executable with `--test-hotkeys`. It temporarily registers Control–Option–Shift–Command with F17 and F18 using isolated preferences, without sending any keys.
 
 For an optional live cycle check, keep the mouse still for two seconds. This briefly moves the pointer to the next and previous display centers, then restores the starting position. It stops if you start a drag or move the pointer.
 
