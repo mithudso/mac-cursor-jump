@@ -24,13 +24,13 @@ final class PointerActivity {
         return nil
     }
 
-    private var callback: ((Bool) -> Void)?
+    private var callback: ((Bool, Bool) -> Void)?
     private var stream: Process?
     private var history: Process?
     private var retry: DispatchWorkItem?
     private var failures = 0
 
-    func start(_ onInactive: @escaping (Bool) -> Void) {
+    func start(_ onInactive: @escaping (Bool, Bool) -> Void) {
         precondition(Thread.isMainThread)
         stop()
         callback = onInactive
@@ -126,7 +126,7 @@ final class PointerActivity {
                     self.scheduleRetry()
                 } else if self.history === task {
                     self.history = nil
-                    if let sample { self.callback?(sample) }
+                    if let sample { self.callback?(sample, false) }
                 }
             }
         }
@@ -137,7 +137,7 @@ final class PointerActivity {
         guard stream === task else { return }
         discardHistory()
         failures = 0
-        callback?(value)
+        callback?(value, true)
     }
 
     static func test() {
@@ -160,7 +160,7 @@ final class PointerActivity {
         monitor.stream = live
         monitor.history = Process()
         var events = [Bool]()
-        monitor.callback = { events.append($0) }
+        monitor.callback = { hidden, live in precondition(live); events.append(hidden) }
         monitor.received(true, from: live)
         precondition(monitor.history == nil && events == [true])
         monitor.stop()

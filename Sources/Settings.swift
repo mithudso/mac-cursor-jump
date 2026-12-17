@@ -44,6 +44,8 @@ final class CursorSettings: ObservableObject {
     private let defaults: UserDefaults
     var onChange: (() -> Void)?
 
+    @Published var stopped: Bool { didSet { save("stopped", stopped, oldValue) } }
+    @Published var findKeyEnabled: Bool { didSet { save("findKeyEnabled", findKeyEnabled, oldValue) } }
     @Published var switchKeys: Bool { didSet { save("switchKeys", switchKeys, oldValue) } }
     @Published var monitorKeys: Bool { didSet { save("monitorKeys", monitorKeys, oldValue) } }
     @Published var gestures: Bool { didSet { save("gestures", gestures, oldValue) } }
@@ -54,6 +56,8 @@ final class CursorSettings: ObservableObject {
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
+        stopped = defaults.bool(forKey: "stopped")
+        findKeyEnabled = defaults.object(forKey: "findKeyEnabled") as? Bool ?? true
         switchKeys = defaults.object(forKey: "switchKeys") as? Bool ?? true
         monitorKeys = defaults.object(forKey: "monitorKeys") as? Bool ?? true
         gestures = defaults.object(forKey: "gestures") as? Bool ?? true
@@ -71,6 +75,7 @@ final class CursorSettings: ObservableObject {
 }
 
 private final class SettingsContext: ObservableObject {
+    @Published var tab = 0
     @Published var role = ""
     @Published var peer = ""
     @Published var status = ""
@@ -78,6 +83,8 @@ private final class SettingsContext: ObservableObject {
     @Published var canPost = false
     @Published var requested = false
     @Published var canRelay = false
+    @Published var handoff = "Not tested"
+    var toggleSharing: () -> Void = {}
     var checkPeer: () -> Void = {}
     var setupGestures: () -> Void = {}
     var requestPermission: () -> Void = {}
@@ -89,6 +96,26 @@ final class SettingsWindow {
     private let context = SettingsContext()
     private var window: NSWindow?
 
+    func selectConnection() { context.tab = 3 }
+    private var testID: UUID?
+
+    func startTest() {
+        let id = UUID()
+        testID = id
+        context.handoff = "Move the pointer across the shared edge within 20 seconds."
+        DispatchQueue.main.asyncAfter(deadline: .now() + 20) { [weak self] in
+            guard let self, self.testID == id else { return }
+            self.testID = nil
+            self.context.handoff = "No crossing detected. Connection unconfirmed."
+        }
+    }
+
+    func endTest(crossed: Bool) {
+        guard testID != nil || !crossed else { return }
+        testID = nil
+        context.handoff = crossed ? "Live Universal Control cursor event detected." : "Not tested"
+    }
+
     func update(status: String) { context.status = status }
     func update(displays: [String]) { context.displays = displays }
     func update(canPost: Bool) {
@@ -98,7 +125,7 @@ final class SettingsWindow {
     func permissionRequested(opened: Bool) { context.requested = opened }
 
     func show(role: String, peer: String, status: String, displays: [String],
-              canPost: Bool, canRelay: Bool, checkPeer: @escaping () -> Void,
+              canPost: Bool, canRelay: Bool, toggleSharing: @escaping () -> Void, checkPeer: @escaping () -> Void,
               setupGestures: @escaping () -> Void, requestPermission: @escaping () -> Void,
               previewBorder: @escaping () -> Void) {
         context.role = role.uppercased()
@@ -107,6 +134,7 @@ final class SettingsWindow {
         context.displays = displays
         update(canPost: canPost)
         context.canRelay = canRelay
+        context.toggleSharing = toggleSharing
         context.checkPeer = checkPeer
         context.setupGestures = setupGestures
         context.requestPermission = requestPermission
@@ -149,10 +177,11 @@ private struct SettingsContent: View {
     @ObservedObject var context: SettingsContext
 
     var body: some View {
-        TabView {
-            controls.tabItem { Label("Controls", systemImage: "keyboard") }
-            displays.tabItem { Label("Displays", systemImage: "display.2") }
-            connection.tabItem { Label("Connection", systemImage: "link") }
+        TabView(selection: $context.tab) {
+            controls.tag(0).tabItem { Label("Controls", systemImage: "keyboard") }
+            displays.tag(1).tabItem { Label("Displays", systemImage: "display.2") }
+            HotkeyView().tag(2).tabItem { Label("Hotkeys", systemImage: "command") }
+            connection.tag(3).tabItem { Label("Connection", systemImage: "link") }
         }
         .formStyle(.grouped)
         .toggleStyle(.switch)
@@ -162,11 +191,12 @@ private struct SettingsContent: View {
     private var controls: some View {
         Form {
             Section {
-                Toggle("Switch Macs with Fn and arrow keys", isOn: $settings.switchKeys)
+                Toggle("Find pointer on current display   ⌃⌥⌘M", isOn: $settings.findKeyEnabled)
+                Toggle("Switch Macs with Fn and arrow keys", isOn: $settings.switchKeys).disabled(settings.stopped)
                 shortcut("Move to M3", arrow: "←", spoken: "left")
-                    .disabled(!settings.switchKeys)
+                    .disabled(settings.stopped || !settings.switchKeys)
                 shortcut("Move to M5", arrow: "→", spoken: "right")
-                    .disabled(!settings.switchKeys)
+                    .disabled(settings.stopped || !settings.switchKeys)
             } header: {
                 Text("Keyboard on \(context.role)")
             } footer: {
@@ -174,11 +204,11 @@ private struct SettingsContent: View {
             }
 
             Section {
-                Toggle("Use TipTap gestures", isOn: $settings.gestures)
+                Toggle("Use TipTap gestures", isOn: $settings.gestures).disabled(settings.stopped)
                 LabeledContent("TipTap left", value: "M3")
                 LabeledContent("TipTap right", value: "M5")
                 Button("Set Up BetterTouchTool…", action: context.setupGestures)
-                    .disabled(!settings.gestures)
+                    .disabled(settings.stopped || !settings.gestures)
             } header: {
                 Text("Magic Mouse and trackpad")
             } footer: {
@@ -241,7 +271,25 @@ private struct SettingsContent: View {
     private var connection: some View {
         Form {
             Section {
-                Toggle("Cross the shared edge automatically", isOn: $settings.automatic)
+                if !settings.stopped {
+                    Button("Test Connectivity", action: context.checkPeer)
+                    LabeledContent("Universal Control", value: context.handoff)
+                }
+                LabeledContent(settings.stopped ? "Sharing" : "SSH helper", value: context.status.isEmpty ? (settings.stopped ? "Stopped" : "Not checked") : context.status)
+                Button(settings.stopped ? "Resume App Sharing" : "Break Connection and Stop Sharing",
+                       action: context.toggleSharing)
+                Button("Open Displays Settings…") {
+                    if let url = URL(string: "x-apple.systempreferences:com.apple.Displays-Settings.extension") {
+                        NSWorkspace.shared.open(url)
+                    }
+                }
+            } header: {
+                Text(settings.stopped ? "App sharing stopped" : "Connection to " + context.peer)
+            } footer: {
+                Text("Stop blocks app handoffs until resumed and requests disconnection of ALL Universal Control devices. To prevent macOS reconnecting, turn off pointer and keyboard sharing in Displays → Advanced.")
+            }
+            Section {
+                Toggle("Cross the shared edge automatically", isOn: $settings.automatic).disabled(settings.stopped)
                 LabeledContent("Pointer control", value: context.canPost ? "Allowed" : "Permission needed")
                 if !context.canPost {
                     HStack {
@@ -269,10 +317,7 @@ private struct SettingsContent: View {
             }
             Section {
                 Toggle("Coordinate with \(context.peer) over SSH", isOn: $settings.relay)
-                    .disabled(!context.canRelay)
-                LabeledContent("Last check", value: context.status.isEmpty ? "Not checked" : context.status)
-                Button("Check Connection", action: context.checkPeer)
-                    .disabled(!context.canRelay || !settings.relay)
+                    .disabled(settings.stopped || !context.canRelay)
             } header: {
                 Text("Between Macs")
             } footer: {
