@@ -71,20 +71,38 @@ enum LocalCommand: String {
 }
 let localRequest = mailbox.appendingPathComponent("local")
 let peerQueue = DispatchQueue(label: "io.mithudso.MacCursorJump.peer")
+private var peerEpoch = 0
+private var runningPeer: Process?
+
+// Launch and cancellation are serialized on the main thread. Only the wait runs off-main.
+func cancelPeer() {
+    peerEpoch += 1
+    if let runningPeer, runningPeer.isRunning { runningPeer.terminate() }
+    runningPeer = nil
+}
+
 func requestPeer(_ peer: Side, _ action: PeerAction) {
-    guard CursorSettings.shared.relay, peer.destination.canRelay else { return }
+    guard !CursorSettings.shared.stopped, CursorSettings.shared.relay, peer.destination.canRelay else { return }
+    let epoch = peerEpoch
     let sent = ProcessInfo.processInfo.systemUptime
     peerQueue.async {
-        guard ProcessInfo.processInfo.systemUptime - sent < 3 else { return }
-        sendPeer(peer, action)
+        guard action == .check || ProcessInfo.processInfo.systemUptime - sent < 3 else { return }
+        sendPeer(peer, action, epoch)
     }
 }
 
-private func sendPeer(_ peer: Side, _ action: PeerAction) {
+private func sendPeer(_ peer: Side, _ action: PeerAction, _ epoch: Int) {
+    func finish(_ message: String) {
+        DispatchQueue.main.async {
+            guard epoch == peerEpoch else { return }
+            runningPeer = nil
+            (NSApp.delegate as? Jump)?.peerStatus = message
+        }
+    }
     let process = Process()
     process.executableURL = URL(fileURLWithPath: "/usr/bin/ssh")
     guard let args = action.arguments(for: peer) else {
-        DispatchQueue.main.async { (NSApp.delegate as? Jump)?.peerStatus = "Check the local SSH profile" }
+        finish("Check the local SSH profile")
         return
     }
     process.arguments = args
@@ -93,7 +111,13 @@ private func sendPeer(_ peer: Side, _ action: PeerAction) {
     let errors = Pipe()
     process.standardError = errors
     do {
-        try process.run()
+        let launched = try DispatchQueue.main.sync { () -> Bool in
+            guard epoch == peerEpoch, !CursorSettings.shared.stopped, CursorSettings.shared.relay else { return false }
+            try process.run()
+            runningPeer = process
+            return true
+        }
+        guard launched else { return }
         DispatchQueue.global().asyncAfter(deadline: .now() + (action == .check ? 30 : 5)) {
             if process.isRunning { process.terminate() }
         }
@@ -110,11 +134,9 @@ private func sendPeer(_ peer: Side, _ action: PeerAction) {
         else if process.terminationStatus == 69 { reason = "Peer helper inactive" }
         else { reason = "Peer unavailable" }
         log.notice("Peer \(action.rawValue, privacy: .public) status \(process.terminationStatus) \(reason, privacy: .public)")
-        DispatchQueue.main.async {
-            (NSApp.delegate as? Jump)?.peerStatus = reason
-        }
+        finish(reason)
     } catch {
-        log.error("Could not start peer request")
+        finish("Could not start peer request")
     }
 }
 
@@ -188,7 +210,9 @@ struct Shortcut {
     let destination: Side?
     var step: Int { code == kVK_PageUp ? 1 : -1 }
 }
+let findKey = Shortcut(id: 9, code: kVK_ANSI_M, modifiers: UInt32(controlKey | optionKey | cmdKey), destination: nil)
 let shortcuts = [
+    findKey,
     Shortcut(id: 1, code: kVK_Home, modifiers: 0, destination: .m3),
     Shortcut(id: 2, code: kVK_End, modifiers: 0, destination: .m5),
     Shortcut(id: 3, code: kVK_Home, modifiers: UInt32(kEventKeyModifierFnMask), destination: .m3),
@@ -205,9 +229,10 @@ final class Jump: NSObject, NSApplicationDelegate, NSMenuDelegate {
     var keys: [UInt32: EventHotKeyRef] = [:]
     var handler: EventHandlerRef?
     var timer: Timer?
-    let settings = CursorSettings.shared
+    let settings: CursorSettings
     let preferences = SettingsWindow()
     let borders = ScreenBorders()
+    let locator = Locator()
     let activity = PointerActivity()
     var termination: DispatchSourceSignal?
     var inactive = false
@@ -215,7 +240,10 @@ final class Jump: NSObject, NSApplicationDelegate, NSMenuDelegate {
     var lastMonitor: (step: Int, time: TimeInterval)?
     var gestureBusy = false
     var enabledKeys: [Shortcut] {
-        shortcuts.filter { $0.destination == nil ? settings.monitorKeys : settings.switchKeys }
+        shortcuts.filter {
+            if $0.id == findKey.id { return settings.findKeyEnabled }
+            return $0.destination == nil ? settings.monitorKeys : settings.switchKeys && !settings.stopped
+        }
     }
     var inbox: DispatchSourceFileSystemObject?
     var generation = 0
@@ -229,7 +257,10 @@ final class Jump: NSObject, NSApplicationDelegate, NSMenuDelegate {
     var now: TimeInterval { ProcessInfo.processInfo.systemUptime }
     var authorized: Bool { CGPreflightPostEventAccess() }
 
-    init(side: Side) { self.side = side }
+    init(side: Side, settings: CursorSettings = .shared) {
+        self.side = side
+        self.settings = settings
+    }
 
     func applicationDidFinishLaunching(_ note: Notification) {
         var spec = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
@@ -246,6 +277,7 @@ final class Jump: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if status == noErr { registerKeys() }
         settings.onChange = { [weak self] in
             guard let self else { return }
+            if !self.settings.relay { cancelPeer() }
             if Set(self.enabledKeys.map(\.id)) != Set(self.keys.keys) { self.registerKeys() }
             self.refresh()
         }
@@ -294,8 +326,10 @@ final class Jump: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     func observeActivity() {
-        activity.start { [weak self] hidden in
+        guard !settings.stopped else { return }
+        activity.start { [weak self] hidden, live in
             guard let self, self.awake else { return }
+            if live { self.preferences.endTest(crossed: true) }
             self.setInactive(hidden)
         }
     }
@@ -311,6 +345,7 @@ final class Jump: NSObject, NSApplicationDelegate, NSMenuDelegate {
         generation += 1
         awake = false
         lastPosition = nil
+        preferences.endTest(crossed: false)
         activity.stop()
         borders.setInactive(false)
     }
@@ -324,7 +359,7 @@ final class Jump: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc func refresh() {
         generation += 1
         expectUntil = 0
-        valid = validLayout(side)
+        valid = !settings.stopped && validLayout(side)
         lastPosition = cursor()
         cooldown = now + 0.5
         preferences.update(displays: Display.current.map(\.name))
@@ -334,7 +369,7 @@ final class Jump: NSObject, NSApplicationDelegate, NSMenuDelegate {
         report()
     }
     func report() {
-        let state = "role=\(side.rawValue) shortcuts=\(keys.keys.sorted()) layout=\(valid) automatic=\(authorized) relay=\(settings.relay && side.canRelay) inactive=\(inactive) outlines=\(borders.visibleCount) displays=\(Display.current.count)"
+        let state = "role=\(side.rawValue) shortcuts=\(keys.keys.sorted()) layout=\(valid) automatic=\(authorized) stopped=\(settings.stopped) relay=\(!settings.stopped && settings.relay && side.canRelay) inactive=\(inactive) outlines=\(borders.visibleCount) displays=\(Display.current.count)"
         log.notice("Ready \(state, privacy: .public)")
     }
 
@@ -345,25 +380,25 @@ final class Jump: NSObject, NSApplicationDelegate, NSMenuDelegate {
             row.target = self
         }
         add("Mac Cursor Jump  ·  " + side.rawValue.uppercased())
-        if !valid { add("Display arrangement changed") }
-        if peerStatus == "OK" { add("Last peer request succeeded") }
+        if settings.stopped { add("App sharing stopped") }
+        else if !valid { add("Display arrangement changed") }
+        if peerStatus == "OK" { add("Peer helper reachable at last request") }
         if peerStatus != "" && peerStatus != "OK" {
             add(peerStatus)
-            add("Click on the pointer Mac before returning")
         }
         if keys.count != enabledKeys.count { add("Some shortcuts are unavailable") }
-        if settings.automatic && !authorized {
+        if !settings.stopped && settings.automatic && !authorized {
             add("Nudge " + side.edge + " after the shortcut")
             add("Enable automatic crossing…", #selector(ask))
         }
         menu.addItem(.separator())
         if valid { add("Jump to " + side.destination.rawValue.uppercased() + "    " + side.destination.key, #selector(jump)) }
+        add("Find Pointer on Current Display" + (keys[findKey.id] == nil ? "" : "    ⌃⌥⌘M"), #selector(locate))
         add("Center on this Mac    " + side.key, #selector(center))
         add("Next display    fn ↑", #selector(nextDisplay))
         add("Previous display    fn ↓", #selector(previousDisplay))
-        if settings.relay && side.canRelay {
-            add("Check connection to " + side.destination.rawValue.uppercased(), #selector(checkPeer))
-        }
+        if !settings.stopped { add("Test Connectivity…", #selector(testConnection)) }
+        add(settings.stopped ? "Resume App Sharing" : "Break Connection and Stop Sharing (All Devices)", #selector(toggleSharing))
         menu.addItem(.separator())
         add("Settings…", #selector(showSettings))
         add("Remove TipTaps from BetterTouchTool", #selector(removeGestures))
@@ -378,6 +413,7 @@ final class Jump: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc func showSettings() {
         preferences.show(role: side.rawValue, peer: side.destination.rawValue, status: peerStatus,
                          displays: Display.current.map(\.name), canPost: authorized, canRelay: side.canRelay,
+                         toggleSharing: { [weak self] in self?.toggleSharing() },
                          checkPeer: { [weak self] in self?.checkPeer() },
                          setupGestures: { [weak self] in self?.tipTap(.install, interactive: true) },
                          requestPermission: { [weak self] in self?.ask() },
@@ -434,8 +470,19 @@ final class Jump: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
     @objc func quit() { NSApp.terminate(nil) }
+    @objc func testConnection() {
+        showSettings()
+        preferences.selectConnection()
+        checkPeer()
+    }
+
     @objc func checkPeer() {
-        guard settings.relay && side.canRelay else { return }
+        guard !settings.stopped else { return }
+        preferences.startTest()
+        guard settings.relay && side.canRelay else {
+            peerStatus = side.canRelay ? "SSH coordination off" : "SSH peer not configured"
+            return
+        }
         peerStatus = "Checking…"
         requestPeer(side.destination, .check)
     }
@@ -458,7 +505,7 @@ final class Jump: NSObject, NSApplicationDelegate, NSMenuDelegate {
             self.readCommand()
             guard let body = try? String(contentsOf: request, encoding: .utf8) else { return }
             try? FileManager.default.removeItem(at: request)
-            guard self.side.canRelay, self.settings.relay, let action = PeerAction.read(body, at: self.now), self.awake,
+            guard !self.settings.stopped, self.side.canRelay, self.settings.relay, let action = PeerAction.read(body, at: self.now), self.awake,
                   self.valid, validLayout(self.side), !dragging() else { return }
             log.notice("Received peer \(action.rawValue, privacy: .public)")
             switch action {
@@ -516,12 +563,13 @@ final class Jump: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func select(_ shortcut: Shortcut) {
         guard keys[shortcut.id] != nil else { return }
+        if shortcut.id == findKey.id { locate(); return }
         if let target = shortcut.destination { selectMac(target) }
         else { cycle(shortcut.step) }
     }
 
     func selectMac(_ target: Side) {
-        guard awake, !dragging(), let point = cursor() else { return }
+        guard !settings.stopped, awake, !dragging(), let point = cursor() else { return }
         if inactive { routing.outgoing = true }
         let action = routing.choose(here: side, target: target, at: now, position: point)
         guard action != .ignore else { return }
@@ -584,7 +632,7 @@ final class Jump: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     func sample() {
-        guard awake, let point = cursor() else { return }
+        guard !settings.stopped, awake, let point = cursor() else { return }
         samplePosition(point)
     }
 
@@ -619,7 +667,9 @@ final class Jump: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     func applicationWillTerminate(_ note: Notification) {
+        preferences.endTest(crossed: false)
         activity.stop()
+        cancelPeer()
         termination?.cancel()
         inbox?.cancel()
         timer?.invalidate()
@@ -629,14 +679,32 @@ final class Jump: NSObject, NSApplicationDelegate, NSMenuDelegate {
 }
 
 if CommandLine.arguments.contains("--test") {
+    let suite = "MacCursorJump.test." + UUID().uuidString
+    let defaults = UserDefaults(suiteName: suite)!
+    let isolated = CursorSettings(defaults: defaults)
+    let app = Jump(side: .m3, settings: isolated)
+    precondition(app.enabledKeys.count == 9)
+    isolated.stopped = true
+    precondition(CursorSettings(defaults: defaults).stopped)
+    precondition(app.enabledKeys.count == 5 && app.enabledKeys.allSatisfy { $0.destination == nil })
+    isolated.monitorKeys = false
+    precondition(app.enabledKeys.map(\.id) == [findKey.id])
+    isolated.findKeyEnabled = false
+    precondition(app.enabledKeys.isEmpty)
+    isolated.stopped = false
+    precondition(app.enabledKeys.count == 4 && !CursorSettings(defaults: defaults).stopped)
+    defaults.removePersistentDomain(forName: suite)
+    precondition(HotkeyInspector.check(code: kVK_ANSI_M, modifiers: UInt32(controlKey | optionKey | cmdKey),
+                                        registered: [9]).contains("Find Pointer"))
+    print("Stop, resume, local shortcut independence and hotkey ownership passed")
     PointerPermission.test()
     Display.test()
     ScreenBorders.test()
     PointerActivity.test()
     TipTap.test()
-    precondition(Set(shortcuts.map(\.id)).count == 8)
+    precondition(Set(shortcuts.map(\.id)).count == 9)
     for step in [1, -1] {
-        let bindings = shortcuts.filter { $0.destination == nil && $0.step == step }
+        let bindings = shortcuts.filter { $0.id != findKey.id && $0.destination == nil && $0.step == step }
         precondition(bindings.count == 2)
         precondition(bindings.allSatisfy { $0.code == (step > 0 ? kVK_PageUp : kVK_PageDown) })
         precondition(Set(bindings.map(\.modifiers)) == [0, UInt32(kEventKeyModifierFnMask)])
@@ -710,7 +778,7 @@ if args.count > 1 && ["--peer", "--gesture", "--command"].contains(args[1]) {
     let file: URL
     if args[1] == "--peer" {
         guard args.count == 4, args[2] == role, let action = PeerAction(rawValue: args[3]),
-              side.canRelay, UserDefaults.standard.bool(forKey: "relay") else { exit(69) }
+              !UserDefaults.standard.bool(forKey: "stopped"), side.canRelay, UserDefaults.standard.bool(forKey: "relay") else { exit(69) }
         file = request
         value = action.rawValue
     } else {
@@ -726,6 +794,23 @@ if args.count > 1 && ["--peer", "--gesture", "--command"].contains(args[1]) {
     let message = "\(ProcessInfo.processInfo.systemUptime) \(value)"
     do { try message.write(to: file, atomically: true, encoding: .utf8) }
     catch { exit(74) }
+    exit(0)
+}
+if args.contains("--test-locator") {
+    _ = NSApplication.shared
+    guard !dragging(), let origin = cursor(),
+          let screen = Display.current.first(where: { $0.bounds.contains(origin) }) else { exit(69) }
+    let app = Jump(side: side)
+    app.locate()
+    guard let panel = app.locator.panel, panel.isVisible, panel.ignoresMouseEvents,
+          !panel.isKeyWindow, let point = cursor(),
+          abs(point.x - screen.bounds.midX) < 2, abs(point.y - screen.bounds.midY) < 2,
+          abs(panel.frame.midX - point.x) < 2,
+          abs(panel.frame.midY + point.y - CGDisplayBounds(CGMainDisplayID()).height) < 2 else { exit(70) }
+    RunLoop.main.run(until: Date().addingTimeInterval(1.2))
+    if !dragging(), cursor() == point { _ = CGWarpMouseCursorPosition(origin) }
+    guard !panel.isVisible, app.locator.panel == nil else { exit(71) }
+    print("Current display center, click-through locator and dismissal passed")
     exit(0)
 }
 if args.contains("--test-borders") { ScreenBorders.liveTest(); exit(0) }

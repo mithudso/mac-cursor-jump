@@ -8,6 +8,7 @@ Use the keyboard, Magic Mouse or trackpad to move the pointer between two Macs l
 | Fn–→ or right TipTap | Primary display on M5 |
 | Fn–↑ | Center of the next display on this Mac |
 | Fn–↓ | Center of the previous display on this Mac |
+| Control–Option–Command–M | Center on the current display and flash a large ring for one second |
 
 M3 and M5 are role names. Put M3 on the left and M5 on the right. Both Macs need the app for two-way handoff. Display cycling also works with one Mac.
 
@@ -54,6 +55,15 @@ Enable Mac Cursor Jump on that Mac. If it is missing from the list, use **Show A
 
 Setup preserves existing gestures. If a gesture is already assigned, disable the old action in BetterTouchTool and run setup again. To undo a replacement, remove the new gesture in BetterTouchTool and re-enable the original entry. The app does not remove disabled backups.
 
+## Find the pointer and check sharing
+
+- **Find Pointer on Current Display** works independently of display cycling. Turn its shortcut off in Controls. Reduce Motion keeps the ring steady until it disappears.
+- **Settings → Hotkeys** checks a key and modifiers against this app, enabled macOS shortcuts and a temporary global registration. The test releases the combination immediately. Keyboard event observers are possible listeners only. macOS does not reveal every owner or per-app shortcut.
+- **Test Connectivity** opens Connection. Move across the shared edge within 20 seconds. A live Universal Control cursor event indicates activity but cannot identify the other device. A timeout is inconclusive. The separate SSH result checks delivery to the configured peer helper when coordination is enabled.
+- **Break Connection and Stop Sharing** stops this Mac’s app handoffs, including TipTaps, queued requests and automatic arrivals, until **Resume App Sharing**, even after restart. Local display controls stay available. With posting permission it also sends Apple’s Control–Option–Command–Delete shortcut to disconnect **all** Universal Control devices. Otherwise press that shortcut yourself. Check Displays to confirm. To keep macOS from reconnecting independently, open Displays → Advanced and turn off sharing your pointer and keyboard between nearby devices. Resuming the app leaves macOS settings unchanged.
+
+Apple’s Universal Control guide is at https://support.apple.com/en-us/102459
+
 ## Display calibration
 
 With no calibration, the app uses complementary heights on the outer edge of the primary displays. For vertically offset Macs or a crossing on a different display, save a separate JSON file on each Mac at `$HOME/Library/Application Support/Mac Cursor Jump/layout.json` and restart the app. Keep this file local. This example describes a left Mac with a 1440 × 900 primary display.
@@ -74,7 +84,7 @@ Use Quartz global points. A rectangle contains an origin pair and a width-height
 
 ### Optional keyboard return
 
-When keyboard focus stays behind, a paired Mac can ask the Mac holding the pointer to stage the return. Configure noninteractive SSH between your own Macs first. Add a `peerAlias` field containing the other Mac's existing SSH alias to each local calibration. An optional `peerHost` field overrides the host name. Enable coordination under **Connection** on both Macs, allow Local Network access if prompted, and select **Check Connection**. The optional `enableRelay` Boolean supplies the initial switch value. A saved preference takes precedence.
+When keyboard focus stays behind, a paired Mac can ask the Mac holding the pointer to stage the return. Configure noninteractive SSH between your own Macs first. Add a `peerAlias` field containing the other Mac's existing SSH alias to each local calibration. An optional `peerHost` field overrides the host name. Enable coordination under **Connection** on both Macs, allow Local Network access if prompted, and select **Test Connectivity**. The optional `enableRelay` Boolean supplies the initial switch value. A saved preference takes precedence.
 
 If your usual SSH configuration includes files on removable or network drives, set `useLocalSSHConfig` to true in the calibration to use a dedicated profile at `$HOME/Library/Application Support/Mac Cursor Jump/ssh_config`. Create that local file with just the peer's SSH settings and include the system configuration. It must belong to you and must not be writable by other users. The app skips the request if the profile is missing or unsafe. Compare the effective SSH options with your existing configuration before switching.
 
