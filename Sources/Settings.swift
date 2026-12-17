@@ -44,6 +44,15 @@ final class CursorSettings: ObservableObject {
     private let defaults: UserDefaults
     var onChange: (() -> Void)?
 
+    @Published private(set) var map: ShortcutMap
+    @Published var leftTap: String { didSet { defaults.set(leftTap, forKey: "leftTap") } }
+    @Published var rightTap: String { didSet { defaults.set(rightTap, forKey: "rightTap") } }
+
+    func store(_ newMap: ShortcutMap) {
+        defaults.set(try? JSONEncoder().encode(newMap), forKey: "shortcuts.v1")
+        map = newMap
+    }
+
     @Published var stopped: Bool { didSet { save("stopped", stopped, oldValue) } }
     @Published var findKeyEnabled: Bool { didSet { save("findKeyEnabled", findKeyEnabled, oldValue) } }
     @Published var switchKeys: Bool { didSet { save("switchKeys", switchKeys, oldValue) } }
@@ -56,6 +65,12 @@ final class CursorSettings: ObservableObject {
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
+        if let data = defaults.data(forKey: "shortcuts.v1"),
+           let saved = try? JSONDecoder().decode(ShortcutMap.self, from: data), saved.problem == nil {
+            map = saved
+        } else { map = ShortcutMap() }
+        leftTap = defaults.string(forKey: "leftTap") ?? "m3"
+        rightTap = defaults.string(forKey: "rightTap") ?? "m5"
         stopped = defaults.bool(forKey: "stopped")
         findKeyEnabled = defaults.object(forKey: "findKeyEnabled") as? Bool ?? true
         switchKeys = defaults.object(forKey: "switchKeys") as? Bool ?? true
@@ -180,7 +195,7 @@ private struct SettingsContent: View {
         TabView(selection: $context.tab) {
             controls.tag(0).tabItem { Label("Controls", systemImage: "keyboard") }
             displays.tag(1).tabItem { Label("Displays", systemImage: "display.2") }
-            HotkeyView().tag(2).tabItem { Label("Hotkeys", systemImage: "command") }
+            HotkeyView(settings: settings).tag(2).tabItem { Label("Hotkeys", systemImage: "command") }
             connection.tag(3).tabItem { Label("Connection", systemImage: "link") }
         }
         .formStyle(.grouped)
@@ -191,22 +206,22 @@ private struct SettingsContent: View {
     private var controls: some View {
         Form {
             Section {
-                Toggle("Find pointer on current display   ⌃⌥⌘M", isOn: $settings.findKeyEnabled)
-                Toggle("Switch Macs with Fn and arrow keys", isOn: $settings.switchKeys).disabled(settings.stopped)
-                shortcut("Move to M3", arrow: "←", spoken: "left")
+                Toggle("Find pointer on current display   " + settings.map.label(.find), isOn: $settings.findKeyEnabled)
+                Toggle("Switch Macs with shortcuts", isOn: $settings.switchKeys).disabled(settings.stopped)
+                LabeledContent("Move to M3", value: settings.map.label(.m3))
                     .disabled(settings.stopped || !settings.switchKeys)
-                shortcut("Move to M5", arrow: "→", spoken: "right")
+                LabeledContent("Move to M5", value: settings.map.label(.m5))
                     .disabled(settings.stopped || !settings.switchKeys)
             } header: {
                 Text("Keyboard on \(context.role)")
             } footer: {
-                Text("These keys also use the Home and End commands. Click a window on the destination Mac to type there.")
+                Text("Change keyboard assignments in Hotkeys. Click a window on the destination Mac to type there.")
             }
 
             Section {
                 Toggle("Use TipTap gestures", isOn: $settings.gestures).disabled(settings.stopped)
-                LabeledContent("TipTap left", value: "M3")
-                LabeledContent("TipTap right", value: "M5")
+                gesture("TipTap left", $settings.leftTap)
+                gesture("TipTap right", $settings.rightTap)
                 Button("Set Up BetterTouchTool…", action: context.setupGestures)
                     .disabled(settings.stopped || !settings.gestures)
             } header: {
@@ -227,13 +242,13 @@ private struct SettingsContent: View {
             Section {
                 Toggle("Cycle displays on this Mac", isOn: $settings.monitorKeys)
                 Group {
-                    shortcut("Next display", arrow: "↑", spoken: "up")
-                    shortcut("Previous display", arrow: "↓", spoken: "down")
+                    LabeledContent("Next display", value: settings.map.label(.next))
+                    LabeledContent("Previous display", value: settings.map.label(.previous))
                     Toggle("Reverse the cycle", isOn: $settings.reverseOrder)
                 }
                 .disabled(!settings.monitorKeys)
             } footer: {
-                Text("The pointer lands in the center. Fn–↑ and Fn–↓ also use Page Up and Page Down.")
+                Text("The pointer lands in the center. Change shortcuts in Hotkeys.")
             }
             Section("Inactive Mac") {
                 Toggle("Outline every display in red", isOn: $settings.borders)
@@ -330,19 +345,13 @@ private struct SettingsContent: View {
         }
     }
 
-    private func shortcut(_ title: String, arrow: String, spoken: String) -> some View {
-        LabeledContent(title) {
-            HStack(spacing: 5) {
-                ForEach(["fn", arrow], id: \.self) { symbol in
-                    Text(symbol)
-                        .font(.system(.body, design: .rounded, weight: .medium))
-                        .frame(minWidth: 24, minHeight: 20)
-                        .padding(.horizontal, 2)
-                        .background(.quaternary, in: RoundedRectangle(cornerRadius: 5))
-                }
+    private func gesture(_ title: String, _ binding: Binding<String>) -> some View {
+        Picker(title, selection: binding) {
+            Text("Off").tag("")
+            ForEach(JumpAction.allCases.filter { $0 != .stop }, id: \.self) { action in
+                Text(action.title).tag(action.rawValue)
             }
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel("Function and \(spoken) arrow")
         }
+        .disabled(settings.stopped || !settings.gestures)
     }
 }
