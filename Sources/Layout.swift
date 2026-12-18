@@ -46,30 +46,90 @@ struct Layout: Codable {
         return peerHost.map(Self.safeName) ?? true
     }
 
-    func matches(_ side: Side, primary current: CGRect, others: [CGRect]) -> Bool {
-        guard role == side.rawValue, primary == current, !screen.isEmpty,
-              screen == current || others.contains(screen),
-              screen.minY <= minY, minY < maxY, maxY <= screen.maxY,
-              minY <= exitY, exitY < maxY, minY <= arrivalY, arrivalY < maxY,
-              abs(exitY - arrivalY) > 14 else { return false }
-        let outside = side.direction < 0 ? screen.minX - 1 : screen.maxX
-        return !([current] + others).contains {
-            $0.contains(CGPoint(x: outside, y: exitY)) || $0.contains(CGPoint(x: outside, y: arrivalY))
+    // macOS gives each Mac a different coordinate origin. Compare distances
+    // from the top of the overlap, keeping screen names and origins private.
+    var seamSummary: String {
+        [maxY - minY, exitY - minY, arrivalY - minY].map {
+            String(format: "%.6f", locale: Locale(identifier: "en_US_POSIX"), Double($0))
+        }.joined(separator: " ")
+    }
+
+    func peerSeamWarning(_ summary: String) -> String? {
+        let invalid = "Cannot verify the shared edge. Check the app version and calibration on both Macs."
+        guard summary.utf8.count <= 128 else { return invalid }
+        let line = summary.last == "\n" || summary.last == "\r\n" ? summary.dropLast() : summary[...]
+        let fields = line.split(separator: " ", omittingEmptySubsequences: false)
+        guard fields.count == 3, fields.allSatisfy({ field in
+            field.utf8.allSatisfy { (48...57).contains($0) || $0 == 46 }
+        }), let span = Double(fields[0]), let exit = Double(fields[1]), let arrival = Double(fields[2]),
+            span.isFinite, exit >= 0, exit < span, arrival >= 0, arrival < span,
+            abs(exit - arrival) > 14 else { return invalid }
+        guard abs(span - Double(maxY - minY)) <= 2 else {
+            return "The shared ranges differ in height. Match the overlap on both Macs in Displays and calibration."
         }
+        guard abs(exit - Double(arrivalY - minY)) <= 2, abs(arrival - Double(exitY - minY)) <= 2 else {
+            return "The crossing heights differ. Match each exit to the other Mac’s arrival from the top of the shared edge."
+        }
+        return nil
+    }
+
+    // Only describe what Quartz can verify locally. Universal Control's remote
+    // arrangement and acceptance of a transfer are separate observations.
+    func warning(_ side: Side, primary current: CGRect, others: [CGRect]) -> String? {
+        guard role == side.rawValue else {
+            return "Use the display calibration for \(side.rawValue.uppercased()) and restart the app."
+        }
+        guard primary == current, !current.isEmpty else {
+            return "The primary display changed. Restore it in Displays or update the calibration."
+        }
+        guard !screen.isEmpty, screen.width > 12, screen == current || others.contains(screen) else {
+            return "The crossing display is missing or resized. Check its position and resolution in Displays."
+        }
+        guard screen.minY <= minY, minY < maxY, maxY <= screen.maxY,
+              minY <= exitY, exitY < maxY, minY <= arrivalY, arrivalY < maxY else {
+            return "Set both crossing heights inside the shared vertical range on the crossing display."
+        }
+        guard abs(exitY - arrivalY) > 14 else {
+            return "Separate the exit and arrival heights by more than 14 points."
+        }
+        // Cover the full half-open interval and the entire eight-point push.
+        // A local display between the two calibrated heights can steal input.
+        let outside = CGRect(x: side.direction < 0 ? screen.minX - 8 : screen.maxX,
+                             y: minY, width: 8, height: maxY - minY)
+        if ([current] + others).contains(where: { !outside.intersection($0).isEmpty }) {
+            return "A local display blocks the \(side.edge) edge. Adjust Displays → Arrange or narrow the shared range."
+        }
+        return nil
     }
 }
 
 extension Side {
     var layout: Layout { Layout.local ?? .fallback(self) }
+    var seamSummary: String { layout.seamSummary }
+    func peerSeamWarning(_ summary: String) -> String? { layout.peerSeamWarning(summary) }
     var canRelay: Bool { Layout.local?.role == rawValue && Layout.local?.validPeer == true }
     var edgeX: CGFloat { direction < 0 ? layout.screen.minX : layout.screen.maxX - 1 }
     var exitPoint: CGPoint { CGPoint(x: edgeX, y: layout.exitY) }
     var entrance: CGPoint { CGPoint(x: edgeX, y: layout.arrivalY) }
     var waitingPoint: CGPoint { CGPoint(x: edgeX - 2 * direction, y: layout.exitY) }
 
+    private func warning(_ primary: CGRect, _ others: [CGRect]) -> String? {
+        if Layout.calibrated && Layout.local == nil {
+            return "The display calibration cannot be read. Repair it and restart the app."
+        }
+        return layout.warning(self, primary: primary, others: others)
+    }
+
+    var layoutWarning: String? {
+        let displays = Display.current
+        guard let main = displays.first, main.id == CGMainDisplayID() else {
+            return "The primary display is unavailable. Check Displays → Arrange."
+        }
+        return warning(main.bounds, displays.dropFirst().map(\.bounds))
+    }
+
     func valid(_ primary: CGRect, _ others: [CGRect]) -> Bool {
-        if Layout.calibrated && Layout.local == nil { return false }
-        return layout.matches(self, primary: primary, others: others)
+        warning(primary, others) == nil
     }
 }
 
@@ -120,5 +180,36 @@ struct Display {
         precondition(target([], from: .zero, step: 1, reverse: false) == nil)
         precondition(target([a], from: .zero, step: -1, reverse: false)?.id == a.id)
         precondition(Layout.safeName("example.local") && !Layout.safeName("-bad") && !Layout.safeName("a b"))
+        for side in [Side.m3, .m5] {
+            let above = c.bounds
+            let calibration = Layout(role: side.rawValue, primary: a.bounds, screen: above,
+                                     exitY: -650, arrivalY: -350, minY: -800, maxY: -200)
+            let outsideX = side == .m3 ? above.maxX : above.minX - 100
+            let between = CGRect(x: outsideX, y: -500, width: 100, height: 80)
+            func issue(_ others: [CGRect]) -> String? {
+                calibration.warning(side, primary: a.bounds, others: others)
+            }
+            precondition(issue([above]) == nil)
+            precondition(issue([]) != nil)
+            precondition(issue([above, between]) != nil)
+            precondition(issue([above, between.offsetBy(dx: side.direction * 7, dy: 0)]) != nil)
+            precondition(issue([above, between.offsetBy(dx: side.direction * 8, dy: 0)]) == nil)
+            precondition(issue([above, between.offsetBy(dx: 0, dy: 300)]) == nil)
+            precondition(calibration.warning(side.destination, primary: a.bounds, others: [above]) != nil)
+            let invalid = Layout(role: side.rawValue, primary: a.bounds, screen: above,
+                                 exitY: -650, arrivalY: -200, minY: -800, maxY: -200)
+            precondition(invalid.warning(side, primary: a.bounds, others: [above]) != nil)
+            let peer = Layout(role: side.destination.rawValue, primary: a.bounds, screen: a.bounds,
+                              exitY: 550, arrivalY: 250, minY: 100, maxY: 700)
+            precondition(peer.peerSeamWarning(calibration.seamSummary) == nil)
+            precondition(calibration.peerSeamWarning(peer.seamSummary + "\n") == nil)
+            precondition(calibration.peerSeamWarning("602 448 152\r\n") == nil)
+            for mismatch in ["", "600 450 150\n\n", "600 450", "600 450 NaN", "600 450 150 extra",
+                             "600 450 150\n600 450 150", "600 451 -1", "600 150 450", "600 453 150",
+                             "603 450 150", "600 600 150", "600 455 450"] {
+                precondition(calibration.peerSeamWarning(mismatch) != nil)
+            }
+        }
+        print("Shared edge, calibration and local display obstruction checks passed")
     }
 }

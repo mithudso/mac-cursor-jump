@@ -51,11 +51,7 @@ extension Jump {
     @objc func locate() {
         guard awake, !dragging(), let point = cursor(),
               let display = Display.current.first(where: { $0.bounds.contains(point) }) else { return }
-        generation += 1
-        expectUntil = 0
-        lastEdgeJump = -.infinity
-        routing = Routing()
-        cooldown = now + 0.5
+        guard allowLocalAction() else { return }
         if centerHere(display.bounds), let actual = cursor() { locator.flash(at: actual) }
     }
 
@@ -70,9 +66,7 @@ extension Jump {
         cancelPeer()
         preferences.endTest(crossed: false)
         activity.stop()
-        setInactive(false)
-        routing = Routing()
-        lastEdgeJump = -.infinity
+        resetInput()
         peerStatus = "App sharing stopped. Press ⌃⌥⌘Delete to disconnect all devices."
         guard authorized,
               let down = CGEvent(keyboardEventSource: nil, virtualKey: CGKeyCode(kVK_Delete), keyDown: true),
