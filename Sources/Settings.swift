@@ -53,6 +53,8 @@ final class CursorSettings: ObservableObject {
         map = newMap
     }
 
+    @Published var sticky: Bool { didSet { save("sticky", sticky, oldValue) } }
+    @Published var preferIPv4: Bool { didSet { save("preferIPv4", preferIPv4, oldValue) } }
     @Published var stopped: Bool { didSet { save("stopped", stopped, oldValue) } }
     @Published var findKeyEnabled: Bool { didSet { save("findKeyEnabled", findKeyEnabled, oldValue) } }
     @Published var switchKeys: Bool { didSet { save("switchKeys", switchKeys, oldValue) } }
@@ -71,6 +73,8 @@ final class CursorSettings: ObservableObject {
         } else { map = ShortcutMap() }
         leftTap = defaults.string(forKey: "leftTap") ?? "m3"
         rightTap = defaults.string(forKey: "rightTap") ?? "m5"
+        sticky = defaults.object(forKey: "sticky") as? Bool ?? true
+        preferIPv4 = defaults.object(forKey: "preferIPv4") as? Bool ?? (Layout.local?.peerHost?.hasSuffix(".local") == true)
         stopped = defaults.bool(forKey: "stopped")
         findKeyEnabled = defaults.object(forKey: "findKeyEnabled") as? Bool ?? true
         switchKeys = defaults.object(forKey: "switchKeys") as? Bool ?? true
@@ -98,6 +102,7 @@ private final class SettingsContext: ObservableObject {
     @Published var canPost = false
     @Published var requested = false
     @Published var canRelay = false
+    @Published var input = InputStatus()
     @Published var handoff = "Not tested"
     var toggleSharing: () -> Void = {}
     var checkPeer: () -> Void = {}
@@ -131,6 +136,9 @@ final class SettingsWindow {
         context.handoff = crossed ? "Live Universal Control cursor event detected." : "Not tested"
     }
 
+    func update(input: InputStatus) {
+        if input != context.input { context.input = input }
+    }
     func update(status: String) { context.status = status }
     func update(displays: [String]) { context.displays = displays }
     func update(canPost: Bool) {
@@ -283,6 +291,34 @@ private struct SettingsContent: View {
         }
     }
 
+    private var inputSection: some View {
+        Section {
+            LabeledContent {
+                Text(context.input.pointer)
+            } label: {
+                Label("Pointer", systemImage: "cursorarrow")
+            }
+            LabeledContent {
+                Text(context.input.keyboard)
+            } label: {
+                Label("Keyboard", systemImage: "keyboard")
+            }
+            Toggle("Sticky destination", isOn: $settings.sticky)
+                .help("Ignore repeat jumps on the selected Mac. Release it from the menu or choose another Mac.")
+            if settings.sticky {
+                LabeledContent("Selected Mac", value: context.input.destination)
+            }
+            if !context.input.warning.isEmpty {
+                Label(context.input.warning, systemImage: "exclamationmark.triangle")
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        } header: {
+            Text("Last reported by Universal Control")
+        } footer: {
+            Text("Sticky mode keeps repeat commands from recentering the pointer. Local input can still switch Macs. Click the destination window to move keyboard focus.")
+        }
+    }
+
     private var connection: some View {
         Form {
             Section {
@@ -293,6 +329,14 @@ private struct SettingsContent: View {
                 LabeledContent(settings.stopped ? "Sharing" : "SSH helper", value: context.status.isEmpty ? (settings.stopped ? "Stopped" : "Not checked") : context.status)
                 Button(settings.stopped ? "Resume App Sharing" : "Break Connection and Stop Sharing",
                        action: context.toggleSharing)
+                if !context.input.layout.isEmpty {
+                    Label(context.input.layout, systemImage: "display.trianglebadge.exclamationmark")
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                if !context.input.edge.isEmpty {
+                    Label(context.input.edge, systemImage: "exclamationmark.triangle")
+                        .fixedSize(horizontal: false, vertical: true)
+                }
                 Button("Open Displays Settings…") {
                     if let url = URL(string: "x-apple.systempreferences:com.apple.Displays-Settings.extension") {
                         NSWorkspace.shared.open(url)
@@ -303,6 +347,7 @@ private struct SettingsContent: View {
             } footer: {
                 Text("Stop blocks app handoffs until resumed and requests disconnection of ALL Universal Control devices. To prevent macOS reconnecting, turn off pointer and keyboard sharing in Displays → Advanced.")
             }
+            if !settings.stopped { inputSection }
             Section {
                 Toggle("Cross the shared edge automatically", isOn: $settings.automatic).disabled(settings.stopped)
                 LabeledContent("Pointer control", value: context.canPost ? "Allowed" : "Permission needed")
@@ -333,6 +378,9 @@ private struct SettingsContent: View {
             Section {
                 Toggle("Coordinate with \(context.peer) over SSH", isOn: $settings.relay)
                     .disabled(settings.stopped || !context.canRelay)
+                Toggle("Use IPv4 for coordination", isOn: $settings.preferIPv4)
+                    .help("Avoid slow IPv6 connections to local peers. Turn off for IPv6-only networks.")
+                    .disabled(settings.stopped || !settings.relay || !context.canRelay)
             } header: {
                 Text("Between Macs")
             } footer: {
